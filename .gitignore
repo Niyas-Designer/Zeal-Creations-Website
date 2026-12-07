@@ -36,3 +36,6 @@ Thumbs.db
 *.pem
 *.key
 .vercel
+
+# Firebase Hosting generated deploy cache
+.firebase/
