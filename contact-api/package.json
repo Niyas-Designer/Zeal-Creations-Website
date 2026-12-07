@@ -1,0 +1,10 @@
+{
+  "name": "zeal-contact-api",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Spam-protected enquiry endpoint for zealgroups.in (Vercel function)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}

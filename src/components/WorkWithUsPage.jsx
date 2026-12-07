@@ -1,5 +1,4 @@
-import emailjs from "@emailjs/browser";
-import { useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const initialForm = {
   firstName: "",
@@ -9,7 +8,20 @@ const initialForm = {
   company: "",
   subject: "",
   message: "",
+  website: "",
 };
+
+// The enquiry API runs in its own Vercel project; Firebase Hosting cannot
+// serve /api routes, so there is deliberately no relative-URL fallback.
+const CONTACT_API_URL = import.meta.env.VITE_CONTACT_API_URL;
+// Separate widgets for development and production. In `vite dev` the optional
+// VITE_TURNSTILE_SITE_KEY_DEV is used (e.g. Cloudflare's test key); production
+// builds only ever use VITE_TURNSTILE_SITE_KEY.
+const TURNSTILE_SITE_KEY = import.meta.env.DEV
+  ? import.meta.env.VITE_TURNSTILE_SITE_KEY_DEV ||
+    import.meta.env.VITE_TURNSTILE_SITE_KEY
+  : import.meta.env.VITE_TURNSTILE_SITE_KEY;
+const TURNSTILE_ACTION = "contact";
 
 const inputClassName =
   "mt-2 w-full rounded-xl border border-[#deded9] bg-white px-4 py-3 text-sm text-[#1d1d1d] outline-none transition placeholder:text-[#9b9b95] focus:border-[#db3627] focus:ring-2 focus:ring-[#db3627]/10";
@@ -84,16 +96,51 @@ function WorkWithUsPage() {
     message: "",
   });
 
-  const emailConfig = useMemo(
-    () => ({
-      serviceId: import.meta.env.VITE_EMAILJS_SERVICE_ID,
-      templateId: import.meta.env.VITE_EMAILJS_TEMPLATE_ID,
-      publicKey: import.meta.env.VITE_EMAILJS_PUBLIC_KEY,
-      toEmail:
-        import.meta.env.VITE_CONTACT_RECEIVER_EMAIL || "srinivas@zealgroups.in",
-    }),
-    [],
-  );
+  const [turnstileToken, setTurnstileToken] = useState("");
+  const [shownAt] = useState(() => Date.now());
+  const turnstileBox = useRef(null);
+  const turnstileId = useRef(null);
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY) return undefined;
+    let cancelled = false;
+
+    function render() {
+      if (cancelled || !turnstileBox.current || !window.turnstile) return;
+      if (turnstileId.current !== null) return;
+      turnstileId.current = window.turnstile.render(turnstileBox.current, {
+        sitekey: TURNSTILE_SITE_KEY,
+        action: TURNSTILE_ACTION,
+        callback: (token) => setTurnstileToken(token),
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => setTurnstileToken(""),
+      });
+    }
+
+    if (window.turnstile) {
+      render();
+    } else {
+      let script = document.getElementById("cf-turnstile-script");
+      if (!script) {
+        script = document.createElement("script");
+        script.id = "cf-turnstile-script";
+        script.src =
+          "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+        script.async = true;
+        script.defer = true;
+        document.head.appendChild(script);
+      }
+      script.addEventListener("load", render);
+    }
+
+    return () => {
+      cancelled = true;
+      if (turnstileId.current !== null && window.turnstile) {
+        window.turnstile.remove(turnstileId.current);
+        turnstileId.current = null;
+      }
+    };
+  }, []);
 
   function updateField(field, value) {
     setForm((current) => ({
@@ -119,7 +166,13 @@ function WorkWithUsPage() {
       return;
     }
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+    // Same rules the enquiry API enforces, so people get a clear message
+    // here instead of a rejected request.
+    if (
+      !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(
+        form.email.trim(),
+      )
+    ) {
       setStatus({
         type: "error",
         message: "Please enter a valid business email address.",
@@ -128,14 +181,51 @@ function WorkWithUsPage() {
       return;
     }
 
-    if (
-      !emailConfig.serviceId ||
-      !emailConfig.templateId ||
-      !emailConfig.publicKey
-    ) {
+    if (form.phone.trim() && !/^[0-9+()\-.\s]{6,30}$/.test(form.phone.trim())) {
       setStatus({
         type: "error",
-        message: "Email service is not configured. Please check the .env file.",
+        message:
+          "Please enter a valid phone number (digits, spaces, + ( ) - . only).",
+      });
+
+      return;
+    }
+
+    if (form.message.trim().length < 10) {
+      setStatus({
+        type: "error",
+        message: "Please add a few more details to your message.",
+      });
+
+      return;
+    }
+
+    const linkCount =
+      (form.message.match(/https?:\/\/|www\./gi) || []).length +
+      (form.subject.match(/https?:\/\/|www\./gi) || []).length;
+    if (linkCount > 2) {
+      setStatus({
+        type: "error",
+        message: "Please include no more than two links in your message.",
+      });
+
+      return;
+    }
+
+    if (!TURNSTILE_SITE_KEY || !CONTACT_API_URL) {
+      setStatus({
+        type: "error",
+        message:
+          "The enquiry form is temporarily unavailable. Please use WhatsApp or email instead.",
+      });
+
+      return;
+    }
+
+    if (!turnstileToken) {
+      setStatus({
+        type: "error",
+        message: "Please complete the verification check.",
       });
 
       return;
@@ -144,36 +234,30 @@ function WorkWithUsPage() {
     setIsSubmitting(true);
 
     try {
-      const fullName =
-        `${form.firstName.trim()} ${form.lastName.trim()}`.trim();
-
-      const response = await emailjs.send(
-        emailConfig.serviceId,
-        emailConfig.templateId,
-        {
-          from_name: fullName,
-          from_email: form.email.trim(),
-          reply_to: form.email.trim(),
-          to_email: emailConfig.toEmail,
-          company_name: form.company.trim() || "Not provided",
-          phone: form.phone.trim() || "Not provided",
-          subject: form.subject.trim() || "Business enquiry",
-          message: form.message.trim(),
-          submitted_at: new Date().toLocaleString("en-IN", {
-            dateStyle: "medium",
-            timeStyle: "short",
-          }),
-        },
-        {
-          publicKey: emailConfig.publicKey,
-        },
-      );
-
-      console.info("Work With Us EmailJS success:", {
-        status: response.status,
-        text: response.text,
-        receiver: emailConfig.toEmail,
+      const response = await fetch(CONTACT_API_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          firstName: form.firstName,
+          lastName: form.lastName,
+          email: form.email,
+          phone: form.phone,
+          company: form.company,
+          subject: form.subject,
+          message: form.message,
+          website: form.website,
+          shownAt,
+          turnstileToken,
+        }),
       });
+
+      const result = await response.json().catch(() => ({}));
+
+      if (!response.ok || !result.ok) {
+        throw new Error(
+          result.error || "The message could not be sent. Please try again.",
+        );
+      }
 
       setForm(initialForm);
 
@@ -183,23 +267,18 @@ function WorkWithUsPage() {
           "Thank you. Your business enquiry has been sent successfully.",
       });
     } catch (error) {
-      console.error("Work With Us EmailJS error:", {
-        status: error?.status,
-        text: error?.text,
-        message: error?.message,
-        error,
-      });
-
-      const errorMessage =
-        error?.text ||
-        error?.message ||
-        "The message could not be sent. Please try again.";
-
       setStatus({
         type: "error",
-        message: `Email sending failed: ${errorMessage}`,
+        message:
+          error?.message || "The message could not be sent. Please try again.",
       });
     } finally {
+      // A token is single-use and may be consumed even when sending fails,
+      // so always clear it and request a fresh challenge.
+      setTurnstileToken("");
+      if (window.turnstile && turnstileId.current !== null) {
+        window.turnstile.reset(turnstileId.current);
+      }
       setIsSubmitting(false);
     }
   }
@@ -427,6 +506,27 @@ function WorkWithUsPage() {
                   className={`${inputClassName} resize-none`}
                 />
               </label>
+
+              <div
+                aria-hidden="true"
+                className="absolute -left-[9999px] h-0 w-0 overflow-hidden"
+              >
+                <label>
+                  Website
+                  <input
+                    type="text"
+                    name="website"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={form.website}
+                    onChange={(event) =>
+                      updateField("website", event.target.value)
+                    }
+                  />
+                </label>
+              </div>
+
+              <div ref={turnstileBox} className="mt-5" />
 
               {status.message ? (
                 <p

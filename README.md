@@ -36,7 +36,7 @@ Prospective clients
 
 Developers maintaining or extending the platform
 
-The application uses reusable React components, route-based navigation, responsive layouts, performance-conscious animation, WhatsApp communication, and an EmailJS-powered business enquiry workflow.
+The application uses reusable React components, route-based navigation, responsive layouts, performance-conscious animation, WhatsApp communication, and a spam-protected business enquiry workflow (Cloudflare Turnstile + a dedicated server-side contact API).
 
 ✨ Key Features
 
@@ -104,9 +104,9 @@ Accessible reduced-motion handling
 
 Work With Us enquiry form
 
-EmailJS integration
+Cloudflare Turnstile spam protection
 
-Configurable receiver email
+Server-side delivery with a fixed receiver email
 
 Floating WhatsApp button
 
@@ -180,9 +180,9 @@ Tailwind CSS 4
 
 Responsive styling and layout utilities
 
-EmailJS Browser SDK
+Vercel Function (contact-api/)
 
-Website enquiry email delivery
+Server-side enquiry validation and email delivery
 
 ESLint 9
 
@@ -334,12 +334,19 @@ Windows:
 
 copy .env.example .env.local
 
-4. Add EmailJS values
+4. Add local-development values (names only; get the values from the project owner)
 
-VITE_EMAILJS_SERVICE_ID=your_service_id
-VITE_EMAILJS_TEMPLATE_ID=your_template_id
-VITE_EMAILJS_PUBLIC_KEY=your_public_key
-VITE_CONTACT_RECEIVER_EMAIL=your_receiver_email
+VITE_CONTACT_API_URL=<Vercel PREVIEW URL of zeal-contact-api>/api/contact
+VITE_TURNSTILE_SITE_KEY_DEV=<Turnstile DEV widget site key>
+VITE_CATALOG_ANALYZE_ENDPOINT=<catalogue AI endpoint URL>
+
+Local development must point at the Preview deployment of the contact API and
+the DEV Turnstile widget. Never put the production API URL or the production
+Turnstile site key in .env.local: the production API only accepts the real
+site origins, so a localhost page will fail with "Failed to fetch" (CORS).
+
+The legacy VITE_EMAILJS_* and VITE_CONTACT_RECEIVER_EMAIL variables no longer
+exist and must not be added back; EmailJS is now called only from the server.
 
 5. Start development
 
@@ -376,37 +383,52 @@ Before every deployment:
 npm run lint
 npm run build
 
-📧 EmailJS Configuration
+📧 Contact Form Architecture
 
 The business enquiry form is located at:
 
 src/components/WorkWithUsPage.jsx
 
-The component sends:
+Flow
 
-from_name
-from_email
-reply_to
-to_email
-company_name
-phone
-subject
-message
-submitted_at
+Browser (zealgroups.in on Firebase Hosting)
+  -> Cloudflare Turnstile challenge (site key is public)
+  -> POST /api/contact on the separate Vercel project "zeal-contact-api" (folder contact-api/)
+  -> server checks: CORS and origin, per-IP rate limit, honeypot, minimum fill time,
+     field validation, link limit, Turnstile verification (success, action, hostname),
+     per-email rate limit
+  -> EmailJS REST API using the PRIVATE key, to a receiver fixed on the server
 
-Recommended EmailJS template fields:
+The browser never sees the EmailJS keys or the receiver address, and EmailJS
+is set to Server-side API mode, so requests that only carry the public key
+are rejected by EmailJS (HTTP 403).
 
-To Email : {{to_email}}
-Reply-To : {{reply_to}}
-Subject  : New ZEAL Enquiry — {{subject}}
+Rejections return a JSON "code" (for example too_fast, turnstile_failed,
+rate_limited_ip) and are logged by the API as "contact: reject ...", which
+makes debugging possible without exposing any secret. Details and the full
+server-side variable table are in contact-api/README.md.
+
+Environment variables (names only; values live in Vercel / the shell, never in git)
+
+Website build (Vite, baked into the bundle at build time):
+  VITE_CONTACT_API_URL            contact API endpoint
+  VITE_TURNSTILE_SITE_KEY         production Turnstile site key
+  VITE_TURNSTILE_SITE_KEY_DEV     dev Turnstile site key (dev server only)
+  VITE_CATALOG_ANALYZE_ENDPOINT   catalogue AI endpoint (unrelated to contact form)
+
+contact-api on Vercel (never prefix with VITE_):
+  TURNSTILE_SECRET_KEY            Production only
+  TURNSTILE_SECRET_KEY_DEV        Preview only
+  EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, EMAILJS_PUBLIC_KEY, EMAILJS_PRIVATE_KEY
+  CONTACT_RECEIVER_EMAIL          mandatory; use a test inbox for Preview
 
 Security notes
 
-Never commit .env or .env.local
+Never commit .env, .env.local or any .env.* file except .env.example (placeholders only)
 
-Never store email passwords or OTP values in the repository
+Never store email passwords, API secrets or OTP values in the repository
 
-Add production environment variables in the hosting dashboard
+VITE_ variables are public. Never put a secret in one
 
 Restart the development server after changing local variables
 
@@ -540,22 +562,48 @@ The website supports reduced-motion user preferences through the global CSS conf
 
 🌐 Deployment
 
-The project is compatible with static React hosting platforms such as Vercel.
+Production is split into two independently deployed parts:
 
-Recommended Vercel settings
+Website  : Firebase Hosting, project rcloud-zeal-website, serves dist/
+Contact  : Vercel project zeal-contact-api (folder contact-api/), not connected to Git
+Catalogue: separate Vercel project zeal-catalogue (root api/); do not change it from here
 
-Framework         : Vite
-Install command   : npm install
-Build command     : npm run build
-Output directory  : dist
+Production build of the website
 
-Deployment workflow
+The contact form is only compiled in when BOTH variables are present at build
+time. Pass them on the command line (shell values override env files) and never
+use the DEV site key for a production build:
 
-git add .
+VITE_TURNSTILE_SITE_KEY=<production site key> \
+VITE_CONTACT_API_URL=https://zeal-contact-api.vercel.app/api/contact \
+VITE_CATALOG_ANALYZE_ENDPOINT=<catalogue endpoint> \
+npm run build
+
+Verify before deploying: dist/ must contain the production site key, must not
+contain the DEV site key, and must not contain any "emailjs" string.
+
+Deploy the website (needs owner approval)
+
+firebase deploy --only hosting
+
+Deploy the contact API (needs owner approval; run from contact-api/)
+
+cd contact-api
+npx vercel --prod
+
+Rollback
+
+Website: Firebase console -> Hosting -> Release history -> roll back to the previous release.
+Contact API: Vercel dashboard -> zeal-contact-api -> Deployments -> promote the previous
+production deployment (or "Instant Rollback").
+Emergency fallback: do NOT re-enable the old browser-side EmailJS path. Spam protection
+depends on EmailJS staying in Server-side API mode.
+
+Git
+
+git add <specific files>
 git commit -m "Describe the completed update"
-git push
-
-Add all required EmailJS variables to the production project settings before deploying.
+git push          # only when the owner has approved
 
 ✅ Pre-Deployment Checklist
 
@@ -583,7 +631,9 @@ Footer links work
 
 Browser console has no errors
 
-Production environment variables are configured
+Production build used the production Turnstile site key and contact API URL
+
+Contact API environment variables are set in Vercel (Production and Preview)
 
 🧑‍💻 Developer Guidelines
 

@@ -28,7 +28,11 @@ Thumbs.db
 *.sw?
 .vercel
 
-# Local secrets
+# Local secrets and environment files (never commit real values).
+# Only .env.example, which holds placeholders, stays tracked.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
+.vercel
